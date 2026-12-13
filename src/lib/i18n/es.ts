@@ -521,6 +521,10 @@ export const es = {
   "recordings.forward10": "Adelantar 10 segundos",
   "recordings.speed": "Velocidad",
   "recordings.speedDowngraded": "Tu conexión no alcanza para {from}x: bajamos a {to}x",
+  "recordings.speedNoCapacity":
+    "El grabador no tiene capacidad para {from}x ahora: bajamos a {to}x",
+  "recordings.goToTime": "Ir a la hora",
+  "recordings.go": "Ir",
   "recordings.slowConnection": "Conexión lenta: la reproducción puede cortarse",
   "recordings.dismissNotice": "Cerrar aviso",
   "recordings.speedTooFast": "Tu conexión puede no alcanzar para esta velocidad",

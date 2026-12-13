@@ -12,7 +12,7 @@ import { useRecordingDay } from "@/hooks/useRecordings"
 import type { RecordingDay } from "@/api/recordings"
 import { useT } from "@/hooks/useT"
 import { dateLocale } from "@/lib/i18n"
-import { formatClock, snapToRecorded, startOfDay } from "@/lib/recordingTime"
+import { formatClock, snapToRecorded, startOfDay, timeOnDay } from "@/lib/recordingTime"
 import { cn } from "@/lib/utils"
 
 const DAY_MS = 24 * 60 * 60 * 1000
@@ -224,6 +224,13 @@ function RecordingDayView({
     return { at }
   })
 
+  function goToTime(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    const value = new FormData(event.currentTarget).get("time")
+    const at = timeOnDay(day, typeof value === "string" ? value : "")
+    if (at) setSeek({ at: snapToRecorded(at, segments) ?? at })
+  }
+
   function seekMarker(at: Date) {
     const before = new Date(at.getTime() - 10_000)
     setSeek({ at: snapToRecorded(before, segments) ?? at })
@@ -237,7 +244,22 @@ function RecordingDayView({
         seek={seek}
         onPositionChange={setPosition}
       />
-      <div className="rounded-2xl border bg-card p-4 shadow-sm">
+      <div className="space-y-3 rounded-2xl border bg-card p-4 shadow-sm">
+        <form onSubmit={goToTime} className="flex flex-wrap items-center gap-2">
+          <input
+            type="time"
+            step="1"
+            name="time"
+            aria-label={t("recordings.goToTime")}
+            onFocus={(e) => {
+              if (!e.currentTarget.value && position) e.currentTarget.value = formatClock(position)
+            }}
+            className={INPUT}
+          />
+          <button type="submit" className={cn(INPUT, "font-medium hover:border-ring")}>
+            {t("recordings.go")}
+          </button>
+        </form>
         <RecordingTimeline
           dayStart={day}
           segments={segments}

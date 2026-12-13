@@ -92,7 +92,7 @@ export default function RecordingTimeline({
   return (
     <div className="space-y-2">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div role="group" aria-label={t("recordings.zoom")} className="flex gap-1">
+        <div role="group" aria-label={t("recordings.zoom")} className="flex flex-wrap gap-1">
           {ZOOMS.map((z) => (
             <button
               key={z.label}
@@ -220,10 +220,10 @@ export default function RecordingTimeline({
         </div>
 
         <div className="relative mt-1 h-4 text-[11px] text-muted-foreground" aria-hidden="true">
-          {ticks.map((d) => (
+          {ticks.map((d, i) => (
             <span
               key={d.getTime()}
-              className="absolute -translate-x-1/2 tabular-nums"
+              className={cn("absolute -translate-x-1/2 tabular-nums", i % 2 && "hidden sm:block")}
               style={{ left: pct(frac(d)) }}
             >
               {formatClock(d).slice(0, 5)}

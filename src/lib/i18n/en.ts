@@ -521,6 +521,10 @@ export const en: Record<keyof typeof es, string> = {
   "recordings.forward10": "Forward 10 seconds",
   "recordings.speed": "Speed",
   "recordings.speedDowngraded": "Your connection can't keep up with {from}x: switched to {to}x",
+  "recordings.speedNoCapacity":
+    "The recorder has no capacity for {from}x right now: switched to {to}x",
+  "recordings.goToTime": "Go to time",
+  "recordings.go": "Go",
   "recordings.slowConnection": "Slow connection: playback may stutter",
   "recordings.dismissNotice": "Dismiss notice",
   "recordings.speedTooFast": "Your connection may not keep up with this speed",

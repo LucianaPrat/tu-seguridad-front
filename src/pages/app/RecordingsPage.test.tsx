@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import userEvent from "@testing-library/user-event"
-import { act, screen, waitFor, within } from "@testing-library/react"
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react"
 import Hls from "hls.js"
 import RecordingsPage from "./RecordingsPage"
 import { formatClock } from "@/lib/recordingTime"
@@ -246,5 +246,38 @@ describe("RecordingsPage", () => {
     expect(screen.getByRole("timer")).toHaveTextContent(
       formatClock(new Date(2026, 5, 15, 10, 0, 20)),
     )
+  })
+
+  it("steps down when the recorder gives no fragment within 6 s", async () => {
+    const fetchMock = vi.mocked(fetch) as ReturnType<typeof routeFetch>
+    renderWithProviders(<RecordingsPage />, { route: "/recordings" })
+    const speed16 = await screen.findByRole("button", { name: "16x" })
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] })
+    vi.setSystemTime(new Date(2026, 5, 15, 15, 0, 0))
+
+    await act(async () => {
+      speed16.click()
+    })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(posts(fetchMock)).toHaveLength(1)
+    expect(JSON.parse(posts(fetchMock)[0][1]!.body as string)).toMatchObject({ scale: 16 })
+
+    await act(() => vi.advanceTimersByTimeAsync(6000))
+    expect(posts(fetchMock)).toHaveLength(2)
+    expect(JSON.parse(posts(fetchMock)[1][1]!.body as string)).toMatchObject({ scale: 8 })
+    expect(screen.getByText(/no tiene capacidad para 16x ahora: bajamos a 8x/)).toBeInTheDocument()
+  })
+
+  it("jumps to the typed time, snapping a gap to the next footage", async () => {
+    const user = userEvent.setup()
+    renderWithProviders(<RecordingsPage />, { route: "/recordings" })
+
+    const input = await screen.findByLabelText("Ir a la hora")
+    // jsdom's time input cannot be typed into reliably.
+    fireEvent.change(input, { target: { value: "10:20:30" } })
+    await user.click(screen.getByRole("button", { name: "Ir" }))
+
+    // DAY has footage only 00:00-15:00 on the 15th; 10:20:30 is inside.
+    expect(screen.getByRole("timer")).toHaveTextContent("10:20:30")
   })
 })

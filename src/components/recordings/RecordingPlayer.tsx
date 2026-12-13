@@ -20,7 +20,7 @@ import { formatClock, isRecorded, snapToRecorded, type Segment } from "@/lib/rec
 import { useSessionStore } from "@/stores/sessionStore"
 import { cn } from "@/lib/utils"
 
-export const SPEEDS = [1, 2, 3, 4, 8]
+export const SPEEDS = [1, 2, 3, 4, 8, 16]
 
 const JUMP_MS = 10_000
 const SEEK_DEBOUNCE_MS = 300
@@ -32,6 +32,8 @@ const ADAPT_MIN_MS = 4000
 const BITRATE_WINDOW = 5
 /** Paused longer than this and the server has closed the path: resume needs a new session. */
 const RESUME_MAX_MS = 15_000
+/** Faster than 1x with no buffered fragment after this long: the recorder refused the speed. */
+const FIRST_FRAG_TIMEOUT_MS = 6000
 
 interface Props {
   cameraId: string
@@ -42,7 +44,11 @@ interface Props {
 }
 
 type Failure = "none" | "conflict" | "stream" | null
-type Notice = { kind: "downgraded"; from: number; to: number } | { kind: "slow" } | null
+type Notice =
+  | { kind: "downgraded"; from: number; to: number }
+  | { kind: "capacity"; from: number; to: number }
+  | { kind: "slow" }
+  | null
 
 /** Media seconds buffered between the playhead and the end of its buffered range. */
 function bufferedAhead(video: HTMLVideoElement): number {
@@ -55,7 +61,7 @@ function bufferedAhead(video: HTMLVideoElement): number {
 }
 
 const BTN =
-  "size-10 grid place-items-center rounded-full text-white hover:bg-white/15 disabled:opacity-40 disabled:hover:bg-transparent transition-colors"
+  "size-10 shrink-0 grid place-items-center rounded-full text-white hover:bg-white/15 disabled:opacity-40 disabled:hover:bg-transparent transition-colors"
 
 /*
  * Position model: position = session.startedAt + (currentTime - base), where
@@ -72,6 +78,7 @@ export default function RecordingPlayer({ cameraId, segments, seek, onPositionCh
   const base = useRef<number | null>(null)
   const token = useRef(0)
   const debounce = useRef<ReturnType<typeof setTimeout>>(undefined)
+  const firstFrag = useRef<ReturnType<typeof setTimeout>>(undefined)
   const pausedAt = useRef(0)
   /** False while the user has paused (or nothing should play): internal rebuffer pauses don't touch it. */
   const wantPlay = useRef(false)
@@ -97,6 +104,7 @@ export default function RecordingPlayer({ cameraId, segments, seek, onPositionCh
   /** Drops the player and the server session. Best effort: the server also reaps idle ones. */
   function teardown() {
     clearTimeout(debounce.current)
+    clearTimeout(firstFrag.current)
     token.current++
     destroyHls()
     if (session.current) deletePlaybackSession(session.current.id).catch(() => {})
@@ -106,6 +114,7 @@ export default function RecordingPlayer({ cameraId, segments, seek, onPositionCh
 
   async function start(at: Date, scale: number) {
     clearTimeout(debounce.current)
+    clearTimeout(firstFrag.current)
     const mine = ++token.current
     destroyHls()
     videoRef.current?.pause()
@@ -175,13 +184,26 @@ export default function RecordingPlayer({ cameraId, segments, seek, onPositionCh
     // Playback starts (and resumes after a stall) only once there is enough
     // buffered: fewer, longer stalls beat many micro-stalls.
     hls.on(Hls.Events.FRAG_BUFFERED, () => {
-      if (hlsRef.current !== hls || !wantPlay.current) return
+      if (hlsRef.current !== hls) return
+      clearTimeout(firstFrag.current)
+      if (!wantPlay.current) return
       const video = videoRef.current
       if (video?.paused && bufferedAhead(video) >= START_AHEAD_WALL_S * scale) {
         video.play().catch(() => {})
       }
     })
     hlsRef.current = hls
+    // The DVR shares its playback budget between sessions and may refuse a high
+    // speed (453) forever: step down instead of waiting.
+    const lower = SPEEDS.filter((s) => s < scale).at(-1)
+    if (lower !== undefined) {
+      firstFrag.current = setTimeout(() => {
+        if (mine !== token.current) return
+        setNotice({ kind: "capacity", from: scale, to: lower })
+        setSpeed(lower)
+        start(positionRef.current, lower)
+      }, FIRST_FRAG_TIMEOUT_MS)
+    }
     hls.loadSource(created.url)
     hls.attachMedia(video)
   }
@@ -381,7 +403,12 @@ export default function RecordingPlayer({ cameraId, segments, seek, onPositionCh
           <p>
             {notice.kind === "slow"
               ? t("recordings.slowConnection")
-              : t("recordings.speedDowngraded", { from: notice.from, to: notice.to })}
+              : t(
+                  notice.kind === "capacity"
+                    ? "recordings.speedNoCapacity"
+                    : "recordings.speedDowngraded",
+                  { from: notice.from, to: notice.to },
+                )}
           </p>
           <button
             type="button"
@@ -447,8 +474,12 @@ export default function RecordingPlayer({ cameraId, segments, seek, onPositionCh
           </button>
         </div>
 
-        <div className="flex items-center gap-3">
-          <div role="group" aria-label={t("recordings.speed")} className="flex gap-1">
+        <div className="flex w-full items-center justify-between gap-3 md:w-auto md:justify-start">
+          <div
+            role="group"
+            aria-label={t("recordings.speed")}
+            className="flex min-w-0 gap-0.5 sm:gap-1"
+          >
             {SPEEDS.map((value) => {
               const tooFast = maxFeasible !== undefined && value > (maxFeasible ?? 1)
               return (
@@ -459,7 +490,7 @@ export default function RecordingPlayer({ cameraId, segments, seek, onPositionCh
                   title={tooFast ? t("recordings.speedTooFast") : undefined}
                   onClick={() => changeSpeed(value)}
                   className={cn(
-                    "min-w-9 rounded-md px-2 py-1.5 text-sm font-medium transition-colors",
+                    "min-h-9 min-w-9 rounded-md px-1.5 py-1.5 text-sm sm:px-2 font-medium transition-colors",
                     speed === value ? "bg-primary text-white" : "text-white/70 hover:bg-white/15",
                     tooFast && "text-amber-300/80",
                   )}
