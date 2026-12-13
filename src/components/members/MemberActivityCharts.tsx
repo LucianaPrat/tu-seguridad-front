@@ -1,3 +1,4 @@
+import { ColumnHint } from "@/components/common/ColumnHint"
 import { useState } from "react"
 import {
   Area,
@@ -521,13 +522,29 @@ export default function MemberActivityCharts() {
               <thead>
                 <tr className="text-left text-xs text-gray-500">
                   <th className="py-2 pr-3 font-medium">{t("members.activity.col.member")}</th>
-                  <th className="py-2 pr-3 font-medium">{t("members.activity.col.lastAccess")}</th>
-                  <th className="py-2 pr-3 font-medium text-right">
-                    {t("members.activity.col.sessions")}
+                  <th className="py-2 pr-3 font-medium">
+                    <ColumnHint
+                      label={t("members.activity.col.lastAccess")}
+                      hint={t("members.hint.lastAccess")}
+                    />
                   </th>
-                  <th className="py-2 pr-3 font-medium">{t("members.activity.col.trend")}</th>
+                  <th className="py-2 pr-3 font-medium text-right">
+                    <ColumnHint
+                      label={t("members.activity.col.sessions")}
+                      hint={t("members.activity.hint.sessions")}
+                    />
+                  </th>
+                  <th className="py-2 pr-3 font-medium">
+                    <ColumnHint
+                      label={t("members.activity.col.trend")}
+                      hint={t("members.activity.hint.trend")}
+                    />
+                  </th>
                   <th className="py-2 font-medium text-right">
-                    {t("members.activity.col.streaming")}
+                    <ColumnHint
+                      label={t("members.activity.col.streaming")}
+                      hint={t("members.activity.hint.streaming")}
+                    />
                   </th>
                 </tr>
               </thead>

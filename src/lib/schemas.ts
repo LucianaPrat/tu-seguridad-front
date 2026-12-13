@@ -302,6 +302,8 @@ export const memberResponseSchema = z.object({
   isActive: z.boolean(),
   profileCompleted: z.boolean(),
   lastLoginAt: z.string().nullable(),
+  /** Last use of the app; only on the list endpoint. */
+  lastAccessAt: z.string().nullable().optional(),
   receiveAlerts: z.boolean(),
   role: spaceRoleSchema,
   /** Only when the caller is an admin. */
