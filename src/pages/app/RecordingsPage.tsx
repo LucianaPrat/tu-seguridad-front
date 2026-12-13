@@ -1,14 +1,15 @@
 import { useState } from "react"
 import { useSearchParams } from "react-router-dom"
-import { ChevronLeft, ChevronRight } from "lucide-react"
+import { ChevronLeft, ChevronRight, Loader2 } from "lucide-react"
 import AppShell from "@/components/layout/AppShell"
 import PageHeader from "@/components/common/PageHeader"
 import Badge from "@/components/common/Badge"
 import RecordingPlayer from "@/components/recordings/RecordingPlayer"
 import RecordingTimeline, { ZOOMS } from "@/components/recordings/RecordingTimeline"
 import type { Camera } from "@/api/cameras"
-import { getMockRecordingDay } from "@/data/mockRecordings"
 import { useCameras } from "@/hooks/useCameras"
+import { useRecordingDay } from "@/hooks/useRecordings"
+import type { RecordingDay } from "@/api/recordings"
 import { useT } from "@/hooks/useT"
 import { dateLocale } from "@/lib/i18n"
 import { formatClock, snapToRecorded, startOfDay } from "@/lib/recordingTime"
@@ -169,9 +170,50 @@ function CameraList({
   )
 }
 
+/** Fetches the day; the player and timeline mount once there are segments to show. */
 function RecordingView({ camera, day }: { camera: Camera; day: Date }) {
+  const { t } = useT()
+  const { data, isError, refetch } = useRecordingDay(camera.id, toInputValue(day))
+
+  if (isError) {
+    return (
+      <div className="flex items-center gap-3 rounded-2xl border bg-card px-4 py-6 text-sm text-destructive">
+        {t("recordings.loadError")}
+        <button
+          type="button"
+          onClick={() => refetch()}
+          className={cn(INPUT, "font-medium text-foreground hover:border-ring")}
+        >
+          {t("recordings.retry")}
+        </button>
+      </div>
+    )
+  }
+  if (!data) {
+    return (
+      <div
+        role="status"
+        aria-label={t("recordings.loading")}
+        className="grid aspect-video place-items-center rounded-2xl border bg-card"
+      >
+        <Loader2 size={32} className="animate-spin text-muted-foreground" />
+      </div>
+    )
+  }
+  return <RecordingDayView camera={camera} day={day} data={data} />
+}
+
+function RecordingDayView({
+  camera,
+  day,
+  data,
+}: {
+  camera: Camera
+  day: Date
+  data: RecordingDay
+}) {
   const { t, locale } = useT()
-  const { segments, markers } = getMockRecordingDay(camera.id, day)
+  const { segments, markers } = data
   const [span, setSpan] = useState(ZOOMS[0].span)
   const [position, setPosition] = useState<Date | null>(null)
   // First recorded moment of the day; for today, the last 15 minutes before now.
@@ -189,7 +231,12 @@ function RecordingView({ camera, day }: { camera: Camera; day: Date }) {
 
   return (
     <>
-      <RecordingPlayer segments={segments} seek={seek} onPositionChange={setPosition} />
+      <RecordingPlayer
+        cameraId={camera.id}
+        segments={segments}
+        seek={seek}
+        onPositionChange={setPosition}
+      />
       <div className="rounded-2xl border bg-card p-4 shadow-sm">
         <RecordingTimeline
           dayStart={day}
@@ -213,7 +260,7 @@ function RecordingView({ camera, day }: { camera: Camera; day: Date }) {
         ) : (
           <ul className="flex flex-wrap gap-2">
             {markers.map((m) => (
-              <li key={m.at.getTime()}>
+              <li key={m.eventId}>
                 <button
                   type="button"
                   onClick={() => seekMarker(m.at)}

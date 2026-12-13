@@ -1,9 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import userEvent from "@testing-library/user-event"
-import { screen, within } from "@testing-library/react"
+import { screen, waitFor, within } from "@testing-library/react"
 import RecordingsPage from "./RecordingsPage"
-import { getMockRecordingDay } from "@/data/mockRecordings"
-import { formatClock, snapToRecorded } from "@/lib/recordingTime"
+import { formatClock } from "@/lib/recordingTime"
 import { meResponse } from "@/test/fixtures"
 import { renderWithProviders } from "@/test/renderWithProviders"
 import { useSessionStore } from "@/stores/sessionStore"
@@ -32,6 +31,46 @@ const CAMERAS = [
   camera("cam-04", "Sin configurar", { isConfigured: false }),
 ]
 
+vi.mock("hls.js", () => {
+  class Hls {
+    static isSupported = () => true
+    static Events = { ERROR: "hlsError" }
+    on = vi.fn()
+    loadSource = vi.fn()
+    attachMedia = vi.fn()
+    destroy = vi.fn()
+  }
+  return { default: Hls }
+})
+
+const json = (status: number, body: unknown) =>
+  new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } })
+
+const at = (h: number, m = 0, s = 0) => new Date(2026, 5, 15, h, m, s).toISOString()
+
+const DAY = {
+  timezone: "America/Argentina/Buenos_Aires",
+  segments: [{ start: at(0), end: at(15) }],
+  markers: [{ eventId: "ev-1", at: at(10, 0, 30), level: "intruder" }],
+}
+
+let playbackResponse: () => Response
+
+/** Routed by URL: the list and the day query fire in the same commit. */
+function routeFetch() {
+  const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+    if (url.includes("/recordings?day=")) return json(200, DAY)
+    if (url.endsWith("/playback") && init?.method === "POST") return playbackResponse()
+    if (url.includes("/playback/")) return new Response(null, { status: 204 })
+    return json(200, CAMERAS)
+  })
+  vi.stubGlobal("fetch", fetchMock)
+  return fetchMock
+}
+
+const posts = (fetchMock: ReturnType<typeof routeFetch>) =>
+  fetchMock.mock.calls.filter(([url, init]) => url.endsWith("/playback") && init?.method === "POST")
+
 describe("RecordingsPage", () => {
   beforeEach(() => {
     // Only the clock: fake timers for everything would stall findBy*.
@@ -41,16 +80,15 @@ describe("RecordingsPage", () => {
     vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue()
     vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {})
     useSessionStore.setState({ isLoggedIn: true, accessToken: "token", user: meResponse() })
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(
-        async () =>
-          new Response(JSON.stringify(CAMERAS), {
-            status: 200,
-            headers: { "Content-Type": "application/json" },
-          }),
-      ),
-    )
+    routeFetch()
+    playbackResponse = () =>
+      json(201, {
+        sessionId: "s1",
+        protocol: "hls",
+        url: "http://media/x.m3u8",
+        startedAt: at(14, 45),
+        scale: 1,
+      })
   })
 
   afterEach(() => {
@@ -68,28 +106,60 @@ describe("RecordingsPage", () => {
     expect(within(list).queryByText("Sin configurar")).not.toBeInTheDocument()
   })
 
-  it("applies the chosen speed to the video", async () => {
+  it("renders the markers of the fetched day", async () => {
+    const fetchMock = vi.mocked(fetch) as ReturnType<typeof routeFetch>
+    renderWithProviders(<RecordingsPage />, { route: "/recordings" })
+
+    expect(await screen.findByRole("button", { name: /10:00:30/ })).toBeInTheDocument()
+    expect(
+      fetchMock.mock.calls.some(([url]) =>
+        url.includes("/cameras/cam-01/recordings?day=2026-06-15"),
+      ),
+    ).toBe(true)
+  })
+
+  it("opens a playback session at the chosen speed", async () => {
     const user = userEvent.setup()
-    const { container } = renderWithProviders(<RecordingsPage />, { route: "/recordings" })
+    const fetchMock = vi.mocked(fetch) as ReturnType<typeof routeFetch>
+    renderWithProviders(<RecordingsPage />, { route: "/recordings" })
 
     await user.click(await screen.findByRole("button", { name: "4x" }))
 
-    expect(container.querySelector("video")!.playbackRate).toBe(4)
+    await waitFor(() => expect(posts(fetchMock)).toHaveLength(1))
+    const [url, init] = posts(fetchMock)[0]
+    expect(url).toContain("/cameras/cam-01/playback")
+    expect(JSON.parse(init!.body as string)).toMatchObject({ scale: 4 })
     expect(screen.getByRole("button", { name: "4x" })).toHaveAttribute("aria-pressed", "true")
+  })
+
+  it("shows the overlay when there is no footage at that instant", async () => {
+    const user = userEvent.setup()
+    playbackResponse = () => json(404, { statusCode: 404, code: "NO_RECORDING", message: "none" })
+    renderWithProviders(<RecordingsPage />, { route: "/recordings" })
+
+    await user.click(await screen.findByRole("button", { name: "2x" }))
+
+    expect(await screen.findByText("Sin grabación en este momento")).toBeInTheDocument()
+  })
+
+  it("says playback is unavailable on a 409", async () => {
+    const user = userEvent.setup()
+    playbackResponse = () => json(409, { statusCode: 409, code: "CONFLICT", message: "off" })
+    renderWithProviders(<RecordingsPage />, { route: "/recordings" })
+
+    await user.click(await screen.findByRole("button", { name: "2x" }))
+
+    expect(await screen.findByText(/no está disponible en este despliegue/)).toBeInTheDocument()
   })
 
   it("seeks ten seconds before a clicked marker", async () => {
     const user = userEvent.setup()
     renderWithProviders(<RecordingsPage />, { route: "/recordings" })
 
-    const { segments, markers } = getMockRecordingDay("cam-01", new Date())
-    const marker = markers[0]
-    const expected = snapToRecorded(new Date(marker.at.getTime() - 10_000), segments) ?? marker.at
+    await user.click(await screen.findByRole("button", { name: /10:00:30/ }))
 
-    await user.click(
-      await screen.findByRole("button", { name: new RegExp(formatClock(marker.at)) }),
+    expect(screen.getByRole("timer")).toHaveTextContent(
+      formatClock(new Date(2026, 5, 15, 10, 0, 20)),
     )
-
-    expect(screen.getByRole("timer")).toHaveTextContent(formatClock(expected))
   })
 })

@@ -1,5 +1,5 @@
 export type Segment = { start: Date; end: Date }
-export type RecordingMarker = { at: Date; level: "intruso" | "sospechoso" }
+export type RecordingMarker = { eventId: string; at: Date; level: "intruso" | "sospechoso" }
 
 export const DAY_MS = 24 * 60 * 60 * 1000
 

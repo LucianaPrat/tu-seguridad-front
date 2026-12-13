@@ -1,66 +1,152 @@
 import { useEffect, useRef, useState } from "react"
-import { Maximize, Pause, Play, RotateCcw, RotateCw, Square, VideoOff } from "lucide-react"
+import Hls from "hls.js"
+import { Loader2, Maximize, Pause, Play, RotateCcw, RotateCw, Square, VideoOff } from "lucide-react"
+import { ApiError } from "@/lib/http"
+import { createPlaybackSession, deletePlaybackSession } from "@/hooks/useRecordings"
 import { useT } from "@/hooks/useT"
 import { dateLocale } from "@/lib/i18n"
-import {
-  formatClock,
-  isRecorded,
-  secondsOfDay,
-  snapToRecorded,
-  type Segment,
-} from "@/lib/recordingTime"
+import { formatClock, isRecorded, snapToRecorded, type Segment } from "@/lib/recordingTime"
+import { useSessionStore } from "@/stores/sessionStore"
 import { cn } from "@/lib/utils"
 
 export const SPEEDS = [1, 2, 3, 4, 8]
 
-/** Length of the placeholder clip; wall-clock position wraps with it. */
-const CLIP_SECONDS = 600
 const JUMP_MS = 10_000
+const SEEK_DEBOUNCE_MS = 300
+/** Paused longer than this and the server has closed the path: resume needs a new session. */
+const RESUME_MAX_MS = 15_000
 
 interface Props {
+  cameraId: string
   segments: Segment[]
   /** A new object is a new request: seek there. Also the position the player starts at. */
   seek: { at: Date }
   onPositionChange: (position: Date) => void
 }
 
+type Failure = "none" | "conflict" | "stream" | null
+
 const BTN =
   "size-10 grid place-items-center rounded-full text-white hover:bg-white/15 disabled:opacity-40 disabled:hover:bg-transparent transition-colors"
 
 /*
- * Position model: an anchor { wall, videoTime } pins a wall-clock moment to a
- * moment of the clip; position = anchor.wall + (currentTime - anchor.videoTime).
+ * Position model: position = session.startedAt + (currentTime - base), where
+ * base is currentTime at the first `playing` of the session (HLS live
+ * currentTime does not start at 0). Holds at any scale: timestamps are media
+ * time.
  */
-export default function RecordingPlayer({ segments, seek, onPositionChange }: Props) {
+export default function RecordingPlayer({ cameraId, segments, seek, onPositionChange }: Props) {
   const { t, locale } = useT()
   const boxRef = useRef<HTMLDivElement>(null)
   const videoRef = useRef<HTMLVideoElement>(null)
-  const anchor = useRef({ wall: seek.at, videoTime: 0 })
-  const lastVideoTime = useRef(0)
+  const hlsRef = useRef<Hls | null>(null)
+  const session = useRef<{ id: string; startedAt: Date; scale: number } | null>(null)
+  const base = useRef<number | null>(null)
+  const token = useRef(0)
+  const debounce = useRef<ReturnType<typeof setTimeout>>(undefined)
+  const pausedAt = useRef(0)
+  const lastSeek = useRef(seek)
   const selected = useRef(seek.at)
   const [position, setPosition] = useState(seek.at)
   const [playing, setPlaying] = useState(false)
+  const [loading, setLoading] = useState(false)
+  const [failure, setFailure] = useState<Failure>(null)
   const [speed, setSpeed] = useState(1)
 
-  const recorded = isRecorded(position, segments)
+  const recorded = isRecorded(position, segments) && failure !== "none"
+
+  function destroyHls() {
+    hlsRef.current?.destroy()
+    hlsRef.current = null
+  }
+
+  /** Drops the player and the server session. Best effort: the server also reaps idle ones. */
+  function teardown() {
+    clearTimeout(debounce.current)
+    token.current++
+    destroyHls()
+    if (session.current) deletePlaybackSession(session.current.id).catch(() => {})
+    session.current = null
+    base.current = null
+  }
+
+  async function start(at: Date, scale: number) {
+    clearTimeout(debounce.current)
+    const mine = ++token.current
+    destroyHls()
+    videoRef.current?.pause()
+    base.current = null
+    setFailure(null)
+    setLoading(true)
+    let created
+    try {
+      created = await createPlaybackSession(cameraId, at, scale)
+    } catch (error) {
+      if (mine !== token.current) return
+      session.current = null
+      setLoading(false)
+      setFailure(
+        error instanceof ApiError && error.code === "NO_RECORDING"
+          ? "none"
+          : error instanceof ApiError && error.status === 409
+            ? "conflict"
+            : "stream",
+      )
+      return
+    }
+    // Superseded or unmounted while the request flew: the new session already
+    // killed the old one server-side, so only an orphan needs deleting.
+    if (mine !== token.current) {
+      deletePlaybackSession(created.sessionId).catch(() => {})
+      return
+    }
+    session.current = { id: created.sessionId, startedAt: created.startedAt, scale }
+    const video = videoRef.current
+    if (!video || !Hls.isSupported()) {
+      setLoading(false)
+      setFailure("stream")
+      return
+    }
+    const hls = new Hls({
+      xhrSetup: (xhr) => {
+        // Per request, not closed over: a token refresh mid-stream must apply.
+        const { accessToken } = useSessionStore.getState()
+        if (accessToken) xhr.setRequestHeader("Authorization", `Bearer ${accessToken}`)
+      },
+    })
+    hls.on(Hls.Events.ERROR, (_event, data) => {
+      if (!data.fatal || hlsRef.current !== hls) return
+      destroyHls()
+      setLoading(false)
+      setPlaying(false)
+      setFailure("stream")
+    })
+    hlsRef.current = hls
+    hls.loadSource(created.url)
+    hls.attachMedia(video)
+    video.play().catch(() => {})
+  }
 
   function move(to: Date) {
-    const video = videoRef.current
-    if (video) {
-      // ponytail: placeholder mp4, replace with hls.js playback session (plan recordings)
-      const videoTime = secondsOfDay(to) % CLIP_SECONDS
-      video.currentTime = videoTime
-      anchor.current = { wall: to, videoTime }
-      lastVideoTime.current = videoTime
-    }
     setPosition(to)
     onPositionChange(to)
   }
 
-  /** A user-chosen moment: the one Stop comes back to. */
+  /** A user-chosen moment: the one Stop comes back to. Debounced so a drag opens one session. */
   function select(to: Date) {
     selected.current = to
     move(to)
+    clearTimeout(debounce.current)
+    token.current++
+    setFailure(null)
+    if (!isRecorded(to, segments)) {
+      // Nothing to fetch here: the overlay says so.
+      teardown()
+      videoRef.current?.pause()
+      setLoading(false)
+      return
+    }
+    debounce.current = setTimeout(() => start(to, speed), SEEK_DEBOUNCE_MS)
   }
 
   function jump(ms: number) {
@@ -70,25 +156,39 @@ export default function RecordingPlayer({ segments, seek, onPositionChange }: Pr
 
   function togglePlay() {
     const video = videoRef.current
-    if (!video) return
-    if (video.paused) video.play().catch(() => {})
-    else video.pause()
+    if (!video || loading) return
+    if (!session.current || failure) start(position, speed)
+    else if (!video.paused) {
+      pausedAt.current = Date.now()
+      video.pause()
+    } else if (Date.now() - pausedAt.current > RESUME_MAX_MS) start(position, speed)
+    else video.play().catch(() => {})
   }
 
   function stop() {
+    teardown()
     videoRef.current?.pause()
+    setLoading(false)
+    setPlaying(false)
+    setFailure(null)
     move(selected.current)
+  }
+
+  function onPlayingEvent() {
+    const video = videoRef.current!
+    if (base.current === null) {
+      base.current = video.currentTime
+      video.playbackRate = session.current?.scale ?? 1
+    }
+    setLoading(false)
+    setPlaying(true)
   }
 
   function onTimeUpdate() {
     const video = videoRef.current!
-    const now = video.currentTime
-    // Loop wrap: the clip jumped back, so pin the wall clock where it was.
-    if (now < lastVideoTime.current - 1) {
-      anchor.current = { wall: position, videoTime: now }
-    }
-    lastVideoTime.current = now
-    const next = new Date(anchor.current.wall.getTime() + (now - anchor.current.videoTime) * 1000)
+    if (!session.current || base.current === null) return
+    const ms = session.current.startedAt.getTime() + (video.currentTime - base.current) * 1000
+    const next = new Date(ms)
     setPosition(next)
     onPositionChange(next)
     // Ran off the end of a segment into a gap: nothing to play.
@@ -97,12 +197,16 @@ export default function RecordingPlayer({ segments, seek, onPositionChange }: Pr
 
   function changeSpeed(value: number) {
     setSpeed(value)
-    // ponytail: placeholder mp4, replace with hls.js playback session (plan recordings)
-    // Real playback opens a new session with rtspScale=value as well as playbackRate.
-    if (videoRef.current) videoRef.current.playbackRate = value
+    start(position, value)
   }
 
-  useEffect(() => select(seek.at), [seek])
+  useEffect(() => {
+    if (seek === lastSeek.current) return
+    lastSeek.current = seek
+    select(seek.at)
+  }, [seek])
+
+  useEffect(() => teardown, [])
 
   useEffect(() => {
     function onKey(event: KeyboardEvent) {
@@ -123,25 +227,44 @@ export default function RecordingPlayer({ segments, seek, onPositionChange }: Pr
       <div className="relative aspect-video bg-black">
         <video
           ref={videoRef}
-          src="/placeholder/recording-placeholder.mp4"
           muted
           playsInline
-          loop
-          onPlay={() => setPlaying(true)}
+          onPlaying={onPlayingEvent}
           onPause={() => setPlaying(false)}
           onTimeUpdate={onTimeUpdate}
           className="size-full object-contain"
         />
-        <span className="absolute left-3 top-3 rounded-full bg-amber-400 px-3 py-1 text-xs font-semibold text-black">
-          {t("recordings.placeholder")}
-        </span>
-        {!recorded && (
+        {loading && (
           <div
             role="status"
-            className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-black/80 text-center"
+            aria-label={t("recordings.loading")}
+            className="absolute inset-0 grid place-items-center bg-black/40"
+          >
+            <Loader2 size={36} className="animate-spin text-white/80" />
+          </div>
+        )}
+        {(!recorded || failure === "conflict" || failure === "stream") && (
+          <div
+            role="status"
+            className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-black/80 px-4 text-center"
           >
             <VideoOff size={36} className="text-white/70" />
-            <p className="text-sm font-medium">{t("recordings.noRecording")}</p>
+            <p className="text-sm font-medium">
+              {failure === "conflict"
+                ? t("recordings.unavailable")
+                : failure === "stream"
+                  ? t("recordings.streamError")
+                  : t("recordings.noRecording")}
+            </p>
+            {failure === "stream" && (
+              <button
+                type="button"
+                onClick={() => start(position, speed)}
+                className="rounded-lg bg-primary px-3 py-1.5 text-sm font-medium"
+              >
+                {t("recordings.retry")}
+              </button>
+            )}
           </div>
         )}
       </div>
@@ -173,7 +296,7 @@ export default function RecordingPlayer({ segments, seek, onPositionChange }: Pr
             type="button"
             aria-label={playing ? t("recordings.pause") : t("recordings.play")}
             title={playing ? t("recordings.pause") : t("recordings.play")}
-            disabled={!recorded}
+            disabled={!recorded || failure === "conflict"}
             onClick={togglePlay}
             className={cn(BTN, "bg-primary hover:bg-primary/90")}
           >
