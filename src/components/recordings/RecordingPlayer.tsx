@@ -50,14 +50,37 @@ type Notice =
   | { kind: "slow" }
   | null
 
-/** Media seconds buffered between the playhead and the end of its buffered range. */
-function bufferedAhead(video: HTMLVideoElement): number {
+/** Holes up to this size between buffered ranges are stepped over, not waited on. */
+const MAX_GAP_S = 1
+
+/**
+ * Media seconds playable from the playhead without a hole: ranges separated by
+ * less than MAX_GAP_S count as one. A playhead outside any range has nothing.
+ */
+export function bufferedAhead(video: Pick<HTMLVideoElement, "buffered" | "currentTime">): number {
+  const { buffered, currentTime } = video
+  let end = -1
+  for (let i = 0; i < buffered.length; i++) {
+    const start = buffered.start(i)
+    if (end < 0) {
+      if (start <= currentTime + MAX_GAP_S && buffered.end(i) > currentTime) end = buffered.end(i)
+    } else if (start - end < MAX_GAP_S) end = buffered.end(i)
+    else break
+  }
+  return end < 0 ? 0 : end - currentTime
+}
+
+/** Playhead sitting in a small hole before the next range: move it in. */
+function stepOverGap(video: HTMLVideoElement) {
   const { buffered, currentTime } = video
   for (let i = 0; i < buffered.length; i++) {
-    if (buffered.end(i) > currentTime)
-      return buffered.end(i) - Math.max(currentTime, buffered.start(i))
+    const start = buffered.start(i)
+    if (start <= currentTime && buffered.end(i) > currentTime) return
+    if (start > currentTime && start - currentTime < MAX_GAP_S) {
+      video.currentTime = start + 0.01
+      return
+    }
   }
-  return 0
 }
 
 const BTN =
@@ -189,6 +212,7 @@ export default function RecordingPlayer({ cameraId, segments, seek, onPositionCh
       if (!wantPlay.current) return
       const video = videoRef.current
       if (video?.paused && bufferedAhead(video) >= START_AHEAD_WALL_S * scale) {
+        stepOverGap(video)
         video.play().catch(() => {})
       }
     })
@@ -316,6 +340,13 @@ export default function RecordingPlayer({ cameraId, segments, seek, onPositionCh
   function onWaiting() {
     const video = videoRef.current!
     if (!session.current || !wantPlay.current || video.paused) return
+    // Data is there (a decoder hiccup at high speed, or a small hole between
+    // fragments): step over and keep going. Pausing here would wait for a
+    // fragment that may already be buffered — the "frame, spinner, frame" loop.
+    if (bufferedAhead(video) >= 1) {
+      stepOverGap(video)
+      return
+    }
     video.pause()
     setLoading(true)
   }
