@@ -8,7 +8,7 @@ import type { RecordingMarker, Segment } from "@/lib/recordingTime"
  * creating a new one kills the previous, so a seek needs no explicit delete.
  */
 
-export const PLAYBACK_SCALES = [1, 2, 3, 4, 8] as const
+export const PLAYBACK_SCALES = [1, 2, 3, 4, 8, 16] as const
 
 const recordingDaySchema = z.object({
   timezone: z.string(),
