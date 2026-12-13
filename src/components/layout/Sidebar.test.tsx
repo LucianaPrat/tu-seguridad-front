@@ -22,6 +22,7 @@ describe("SidebarContent", () => {
     expect(screen.getAllByRole("link").map((l) => l.textContent?.trim())).toEqual([
       "Inicio",
       "Monitoreo",
+      "Grabaciones",
       "Perfil",
     ])
   })
@@ -29,7 +30,7 @@ describe("SidebarContent", () => {
   it("drops a section heading with no visible items under it", () => {
     useSessionStore.setState({
       user: meResponse({
-        currentSpace: currentSpace({ role: "guest", menuAccess: ["home"] }),
+        currentSpace: currentSpace({ role: "guest", menuAccess: [] }),
       }),
     })
 
@@ -53,15 +54,19 @@ describe("SidebarContent", () => {
       user: meResponse({ currentSpace: currentSpace({ role: "guest" }) }),
     })
     renderWithProviders(<SidebarContent />)
-    expect(screen.queryByText("Grabaciones")).toBeNull()
     expect(screen.queryByText("Notificaciones")).toBeNull()
   })
 
   it("shows not-implemented items to an admin", () => {
     useSessionStore.setState({ user: meResponse() })
     renderWithProviders(<SidebarContent />)
-    expect(screen.getByText("Grabaciones")).toBeInTheDocument()
     expect(screen.getByText("Notificaciones")).toBeInTheDocument()
+  })
+
+  it("links Grabaciones to /recordings", () => {
+    useSessionStore.setState({ user: meResponse() })
+    renderWithProviders(<SidebarContent />)
+    expect(screen.getByRole("link", { name: "Grabaciones" })).toHaveAttribute("href", "/recordings")
   })
 
   it("shows Estadísticas only to an admin", () => {
