@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import userEvent from "@testing-library/user-event"
-import { screen, waitFor, within } from "@testing-library/react"
+import { act, screen, waitFor, within } from "@testing-library/react"
+import Hls from "hls.js"
 import RecordingsPage from "./RecordingsPage"
 import { formatClock } from "@/lib/recordingTime"
 import { meResponse } from "@/test/fixtures"
@@ -34,8 +35,20 @@ const CAMERAS = [
 vi.mock("hls.js", () => {
   class Hls {
     static isSupported = () => true
-    static Events = { ERROR: "hlsError" }
-    on = vi.fn()
+    static Events = {
+      ERROR: "hlsError",
+      FRAG_LOADED: "hlsFragLoaded",
+      FRAG_BUFFERED: "hlsFragBuffered",
+    }
+    static instances: Hls[] = []
+    handlers: Record<string, (event: string, data: unknown) => void> = {}
+    bandwidthEstimate = 0
+    constructor(public config: Record<string, unknown>) {
+      Hls.instances.push(this)
+    }
+    on = vi.fn((event: string, cb: (event: string, data: unknown) => void) => {
+      this.handlers[event] = cb
+    })
     loadSource = vi.fn()
     attachMedia = vi.fn()
     destroy = vi.fn()
@@ -71,8 +84,16 @@ function routeFetch() {
 const posts = (fetchMock: ReturnType<typeof routeFetch>) =>
   fetchMock.mock.calls.filter(([url, init]) => url.endsWith("/playback") && init?.method === "POST")
 
+type MockHls = {
+  config: Record<string, unknown>
+  handlers: Record<string, (event: string, data: unknown) => void>
+  bandwidthEstimate: number
+}
+const hlsInstances = () => (Hls as unknown as { instances: MockHls[] }).instances
+
 describe("RecordingsPage", () => {
   beforeEach(() => {
+    hlsInstances().length = 0
     // Only the clock: fake timers for everything would stall findBy*.
     vi.useFakeTimers({ toFake: ["Date"] })
     vi.setSystemTime(new Date(2026, 5, 15, 15, 0, 0))
@@ -129,6 +150,47 @@ describe("RecordingsPage", () => {
     const [url, init] = posts(fetchMock)[0]
     expect(url).toContain("/cameras/cam-01/playback")
     expect(JSON.parse(init!.body as string)).toMatchObject({ scale: 4 })
+    expect(screen.getByRole("button", { name: "4x" })).toHaveAttribute("aria-pressed", "true")
+  })
+
+  it("never lets hls.js jump to the live edge", async () => {
+    const user = userEvent.setup()
+    renderWithProviders(<RecordingsPage />, { route: "/recordings" })
+
+    await user.click(await screen.findByRole("button", { name: "8x" }))
+
+    await waitFor(() => expect(hlsInstances()).toHaveLength(1))
+    expect(hlsInstances()[0].config).toMatchObject({
+      liveMaxLatencyDuration: 1e9,
+      maxLiveSyncPlaybackRate: 1,
+      liveSyncDuration: 1,
+      maxBufferLength: 240,
+      maxMaxBufferLength: 480,
+      backBufferLength: 80,
+    })
+  })
+
+  it("steps down to a speed the connection carries and says so", async () => {
+    const user = userEvent.setup()
+    const fetchMock = vi.mocked(fetch) as ReturnType<typeof routeFetch>
+    renderWithProviders(<RecordingsPage />, { route: "/recordings" })
+    await user.click(await screen.findByRole("button", { name: "8x" }))
+    await waitFor(() => expect(hlsInstances()).toHaveLength(1))
+
+    const hls = hlsInstances()[0]
+    hls.bandwidthEstimate = 6e6 // fits 4x of a 1.3 Mbps stream, not 8x
+    vi.setSystemTime(new Date(2026, 5, 15, 15, 0, 5))
+    act(() => {
+      for (let i = 0; i < 3; i++) {
+        hls.handlers.hlsFragLoaded("hlsFragLoaded", {
+          frag: { stats: { loaded: 162_500 }, duration: 1 },
+        })
+      }
+    })
+
+    await waitFor(() => expect(posts(fetchMock)).toHaveLength(2))
+    expect(JSON.parse(posts(fetchMock)[1][1]!.body as string)).toMatchObject({ scale: 4 })
+    expect(screen.getByText(/bajamos a 4x/)).toBeInTheDocument()
     expect(screen.getByRole("button", { name: "4x" })).toHaveAttribute("aria-pressed", "true")
   })
 

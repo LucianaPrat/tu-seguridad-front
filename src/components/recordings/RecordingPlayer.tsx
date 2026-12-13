@@ -1,10 +1,21 @@
 import { useEffect, useRef, useState } from "react"
 import Hls from "hls.js"
-import { Loader2, Maximize, Pause, Play, RotateCcw, RotateCw, Square, VideoOff } from "lucide-react"
+import {
+  Loader2,
+  Maximize,
+  X,
+  Pause,
+  Play,
+  RotateCcw,
+  RotateCw,
+  Square,
+  VideoOff,
+} from "lucide-react"
 import { ApiError } from "@/lib/http"
 import { createPlaybackSession, deletePlaybackSession } from "@/hooks/useRecordings"
 import { useT } from "@/hooks/useT"
 import { dateLocale } from "@/lib/i18n"
+import { maxFeasibleSpeed } from "@/lib/playbackAdapt"
 import { formatClock, isRecorded, snapToRecorded, type Segment } from "@/lib/recordingTime"
 import { useSessionStore } from "@/stores/sessionStore"
 import { cn } from "@/lib/utils"
@@ -13,6 +24,12 @@ export const SPEEDS = [1, 2, 3, 4, 8]
 
 const JUMP_MS = 10_000
 const SEEK_DEBOUNCE_MS = 300
+/** Media seconds buffered ahead = this many wall seconds of playback, before (re)starting. */
+const START_AHEAD_WALL_S = 2
+/** Adaptation waits for this many fragments and this long into a session. */
+const ADAPT_MIN_FRAGS = 3
+const ADAPT_MIN_MS = 4000
+const BITRATE_WINDOW = 5
 /** Paused longer than this and the server has closed the path: resume needs a new session. */
 const RESUME_MAX_MS = 15_000
 
@@ -25,6 +42,17 @@ interface Props {
 }
 
 type Failure = "none" | "conflict" | "stream" | null
+type Notice = { kind: "downgraded"; from: number; to: number } | { kind: "slow" } | null
+
+/** Media seconds buffered between the playhead and the end of its buffered range. */
+function bufferedAhead(video: HTMLVideoElement): number {
+  const { buffered, currentTime } = video
+  for (let i = 0; i < buffered.length; i++) {
+    if (buffered.end(i) > currentTime)
+      return buffered.end(i) - Math.max(currentTime, buffered.start(i))
+  }
+  return 0
+}
 
 const BTN =
   "size-10 grid place-items-center rounded-full text-white hover:bg-white/15 disabled:opacity-40 disabled:hover:bg-transparent transition-colors"
@@ -45,13 +73,19 @@ export default function RecordingPlayer({ cameraId, segments, seek, onPositionCh
   const token = useRef(0)
   const debounce = useRef<ReturnType<typeof setTimeout>>(undefined)
   const pausedAt = useRef(0)
+  /** False while the user has paused (or nothing should play): internal rebuffer pauses don't touch it. */
+  const wantPlay = useRef(false)
+  const adapt = useRef({ rates: [] as number[], frags: 0, startedAt: 0, done: false })
   const lastSeek = useRef(seek)
   const selected = useRef(seek.at)
+  const positionRef = useRef(seek.at)
   const [position, setPosition] = useState(seek.at)
   const [playing, setPlaying] = useState(false)
   const [loading, setLoading] = useState(false)
   const [failure, setFailure] = useState<Failure>(null)
   const [speed, setSpeed] = useState(1)
+  const [maxFeasible, setMaxFeasible] = useState<number | null | undefined>(undefined)
+  const [notice, setNotice] = useState<Notice>(null)
 
   const recorded = isRecorded(position, segments) && failure !== "none"
 
@@ -76,6 +110,8 @@ export default function RecordingPlayer({ cameraId, segments, seek, onPositionCh
     destroyHls()
     videoRef.current?.pause()
     base.current = null
+    wantPlay.current = true
+    adapt.current = { rates: [], frags: 0, startedAt: Date.now(), done: false }
     setFailure(null)
     setLoading(true)
     let created
@@ -107,7 +143,18 @@ export default function RecordingPlayer({ cameraId, segments, seek, onPositionCh
       setFailure("stream")
       return
     }
+    // A playback path is a finite recording streamed N times faster than real
+    // time, not a live feed: never chase the live edge (it would skip footage),
+    // start at the oldest segment, and prefetch in media seconds so it is
+    // roughly the same wall-clock depth at every speed.
     const hls = new Hls({
+      liveSyncDuration: 1,
+      liveMaxLatencyDuration: 1e9,
+      maxLiveSyncPlaybackRate: 1,
+      maxBufferLength: 30 * scale,
+      maxMaxBufferLength: 60 * scale,
+      backBufferLength: 10 * scale,
+      autoStartLoad: true,
       xhrSetup: (xhr) => {
         // Per request, not closed over: a token refresh mid-stream must apply.
         const { accessToken } = useSessionStore.getState()
@@ -121,13 +168,46 @@ export default function RecordingPlayer({ cameraId, segments, seek, onPositionCh
       setPlaying(false)
       setFailure("stream")
     })
+    hls.on(Hls.Events.FRAG_LOADED, (_event, data) => {
+      if (hlsRef.current !== hls) return
+      onFragLoaded(hls, data.frag.stats.loaded, data.frag.duration, scale)
+    })
+    // Playback starts (and resumes after a stall) only once there is enough
+    // buffered: fewer, longer stalls beat many micro-stalls.
+    hls.on(Hls.Events.FRAG_BUFFERED, () => {
+      if (hlsRef.current !== hls || !wantPlay.current) return
+      const video = videoRef.current
+      if (video?.paused && bufferedAhead(video) >= START_AHEAD_WALL_S * scale) {
+        video.play().catch(() => {})
+      }
+    })
     hlsRef.current = hls
     hls.loadSource(created.url)
     hls.attachMedia(video)
-    video.play().catch(() => {})
+  }
+
+  /** Once per session, after enough fragments: step down to a speed the connection can carry. */
+  function onFragLoaded(hls: Hls, bytes: number, duration: number, scale: number) {
+    const a = adapt.current
+    if (a.done || !(duration > 0)) return
+    a.rates = [...a.rates, (bytes * 8) / duration].slice(-BITRATE_WINDOW)
+    a.frags++
+    if (a.frags < ADAPT_MIN_FRAGS || Date.now() - a.startedAt < ADAPT_MIN_MS) return
+    a.done = true
+    const bitrate = a.rates.reduce((sum, n) => sum + n, 0) / a.rates.length
+    const max = maxFeasibleSpeed(SPEEDS, bitrate, hls.bandwidthEstimate)
+    setMaxFeasible(max)
+    if (max === null) setNotice({ kind: "slow" })
+    else if (scale > max) {
+      setNotice({ kind: "downgraded", from: scale, to: max })
+      // The callback outlives the render that created it: read the live position.
+      setSpeed(max)
+      start(positionRef.current, max)
+    }
   }
 
   function move(to: Date) {
+    positionRef.current = to
     setPosition(to)
     onPositionChange(to)
   }
@@ -141,6 +221,7 @@ export default function RecordingPlayer({ cameraId, segments, seek, onPositionCh
     setFailure(null)
     if (!isRecorded(to, segments)) {
       // Nothing to fetch here: the overlay says so.
+      wantPlay.current = false
       teardown()
       videoRef.current?.pause()
       setLoading(false)
@@ -158,14 +239,19 @@ export default function RecordingPlayer({ cameraId, segments, seek, onPositionCh
     const video = videoRef.current
     if (!video || loading) return
     if (!session.current || failure) start(position, speed)
-    else if (!video.paused) {
+    else if (wantPlay.current && !video.paused) {
+      wantPlay.current = false
       pausedAt.current = Date.now()
       video.pause()
     } else if (Date.now() - pausedAt.current > RESUME_MAX_MS) start(position, speed)
-    else video.play().catch(() => {})
+    else {
+      wantPlay.current = true
+      video.play().catch(() => {})
+    }
   }
 
   function stop() {
+    wantPlay.current = false
     teardown()
     videoRef.current?.pause()
     setLoading(false)
@@ -176,10 +262,9 @@ export default function RecordingPlayer({ cameraId, segments, seek, onPositionCh
 
   function onPlayingEvent() {
     const video = videoRef.current!
-    if (base.current === null) {
-      base.current = video.currentTime
-      video.playbackRate = session.current?.scale ?? 1
-    }
+    if (base.current === null) base.current = video.currentTime
+    // Every time: hls.js and browsers can reset it.
+    video.playbackRate = session.current?.scale ?? 1
     setLoading(false)
     setPlaying(true)
   }
@@ -189,10 +274,22 @@ export default function RecordingPlayer({ cameraId, segments, seek, onPositionCh
     if (!session.current || base.current === null) return
     const ms = session.current.startedAt.getTime() + (video.currentTime - base.current) * 1000
     const next = new Date(ms)
+    positionRef.current = next
     setPosition(next)
     onPositionChange(next)
     // Ran off the end of a segment into a gap: nothing to play.
-    if (!isRecorded(next, segments)) video.pause()
+    if (!isRecorded(next, segments)) {
+      wantPlay.current = false
+      video.pause()
+    }
+  }
+
+  /** Stalled while the user wants playback: wait for a proper buffer instead of stuttering. */
+  function onWaiting() {
+    const video = videoRef.current!
+    if (!session.current || !wantPlay.current || video.paused) return
+    video.pause()
+    setLoading(true)
   }
 
   function changeSpeed(value: number) {
@@ -230,6 +327,7 @@ export default function RecordingPlayer({ cameraId, segments, seek, onPositionCh
           muted
           playsInline
           onPlaying={onPlayingEvent}
+          onWaiting={onWaiting}
           onPause={() => setPlaying(false)}
           onTimeUpdate={onTimeUpdate}
           className="size-full object-contain"
@@ -268,6 +366,27 @@ export default function RecordingPlayer({ cameraId, segments, seek, onPositionCh
           </div>
         )}
       </div>
+
+      {notice && (
+        <div
+          role="status"
+          className="flex items-center justify-between gap-2 bg-amber-500/20 px-4 py-2 text-sm text-amber-100"
+        >
+          <p>
+            {notice.kind === "slow"
+              ? t("recordings.slowConnection")
+              : t("recordings.speedDowngraded", { from: notice.from, to: notice.to })}
+          </p>
+          <button
+            type="button"
+            aria-label={t("recordings.dismissNotice")}
+            onClick={() => setNotice(null)}
+            className="rounded p-1 hover:bg-white/15"
+          >
+            <X size={14} />
+          </button>
+        </div>
+      )}
 
       <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-2 px-4 py-3">
         <div role="timer" aria-label={t("recordings.position")} className="leading-tight">
@@ -324,20 +443,25 @@ export default function RecordingPlayer({ cameraId, segments, seek, onPositionCh
 
         <div className="flex items-center gap-3">
           <div role="group" aria-label={t("recordings.speed")} className="flex gap-1">
-            {SPEEDS.map((value) => (
-              <button
-                key={value}
-                type="button"
-                aria-pressed={speed === value}
-                onClick={() => changeSpeed(value)}
-                className={cn(
-                  "min-w-9 rounded-md px-2 py-1.5 text-sm font-medium transition-colors",
-                  speed === value ? "bg-primary text-white" : "text-white/70 hover:bg-white/15",
-                )}
-              >
-                {value}x
-              </button>
-            ))}
+            {SPEEDS.map((value) => {
+              const tooFast = maxFeasible !== undefined && value > (maxFeasible ?? 1)
+              return (
+                <button
+                  key={value}
+                  type="button"
+                  aria-pressed={speed === value}
+                  title={tooFast ? t("recordings.speedTooFast") : undefined}
+                  onClick={() => changeSpeed(value)}
+                  className={cn(
+                    "min-w-9 rounded-md px-2 py-1.5 text-sm font-medium transition-colors",
+                    speed === value ? "bg-primary text-white" : "text-white/70 hover:bg-white/15",
+                    tooFast && "text-amber-300/80",
+                  )}
+                >
+                  {value}x
+                </button>
+              )
+            })}
           </div>
           <button
             type="button"
