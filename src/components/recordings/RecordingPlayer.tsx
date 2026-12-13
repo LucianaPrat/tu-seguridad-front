@@ -197,8 +197,14 @@ export default function RecordingPlayer({ cameraId, segments, seek, onPositionCh
     const bitrate = a.rates.reduce((sum, n) => sum + n, 0) / a.rates.length
     const max = maxFeasibleSpeed(SPEEDS, bitrate, hls.bandwidthEstimate)
     setMaxFeasible(max)
-    if (max === null) setNotice({ kind: "slow" })
-    else if (scale > max) {
+    if (max === null) {
+      setNotice({ kind: "slow" })
+      // Not even 1x fits, but 1x is the least data per wall second: anything faster only stalls more.
+      if (scale > 1) {
+        setSpeed(1)
+        start(positionRef.current, 1)
+      }
+    } else if (scale > max) {
       setNotice({ kind: "downgraded", from: scale, to: max })
       // The callback outlives the render that created it: read the live position.
       setSpeed(max)

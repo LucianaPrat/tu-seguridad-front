@@ -194,6 +194,29 @@ describe("RecordingsPage", () => {
     expect(screen.getByRole("button", { name: "4x" })).toHaveAttribute("aria-pressed", "true")
   })
 
+  it("falls back to 1x when not even 1x fits", async () => {
+    const user = userEvent.setup()
+    const fetchMock = vi.mocked(fetch) as ReturnType<typeof routeFetch>
+    renderWithProviders(<RecordingsPage />, { route: "/recordings" })
+    await user.click(await screen.findByRole("button", { name: "8x" }))
+    await waitFor(() => expect(hlsInstances()).toHaveLength(1))
+
+    const hls = hlsInstances()[0]
+    hls.bandwidthEstimate = 4e5 // 0.4 Mbps: below a 1.3 Mbps stream even at 1x
+    vi.setSystemTime(new Date(2026, 5, 15, 15, 0, 5))
+    act(() => {
+      for (let i = 0; i < 3; i++) {
+        hls.handlers.hlsFragLoaded("hlsFragLoaded", {
+          frag: { stats: { loaded: 162_500 }, duration: 1 },
+        })
+      }
+    })
+
+    await waitFor(() => expect(posts(fetchMock)).toHaveLength(2))
+    expect(JSON.parse(posts(fetchMock)[1][1]!.body as string)).toMatchObject({ scale: 1 })
+    expect(screen.getByRole("button", { name: "1x" })).toHaveAttribute("aria-pressed", "true")
+  })
+
   it("shows the overlay when there is no footage at that instant", async () => {
     const user = userEvent.setup()
     playbackResponse = () => json(404, { statusCode: 404, code: "NO_RECORDING", message: "none" })
