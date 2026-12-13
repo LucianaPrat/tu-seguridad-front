@@ -19,6 +19,7 @@ import { useT } from "@/hooks/useT"
 import { dateLocale, type Locale } from "@/lib/i18n"
 import { accessSummary, displayName, initials } from "@/lib/members"
 import { Mail, UserPlus } from "lucide-react"
+import { ColumnHint } from "@/components/common/ColumnHint"
 
 function formatDate(iso: string, locale: Locale) {
   return new Date(iso).toLocaleString(dateLocale(locale), {
@@ -126,7 +127,10 @@ export default function MembersPage() {
                   {t("members.col.status")}
                 </th>
                 <th role="columnheader" className={HEAD_CELL}>
-                  {t("members.col.lastAccess")}
+                  <ColumnHint
+                    label={t("members.col.lastAccess")}
+                    hint={t("members.hint.lastAccess")}
+                  />
                 </th>
                 {isAdmin && (
                   <th role="columnheader" className={HEAD_CELL}>
@@ -204,8 +208,8 @@ export default function MembersPage() {
                     data-label={t("members.col.lastAccess")}
                     className={`${LABELLED} text-gray-500 text-xs`}
                   >
-                    {member.lastLoginAt
-                      ? formatDate(member.lastLoginAt, locale)
+                    {member.lastAccessAt
+                      ? formatDate(member.lastAccessAt, locale)
                       : t("members.never")}
                   </td>
                   {isAdmin && (

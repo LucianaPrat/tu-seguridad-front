@@ -312,6 +312,14 @@ export const en: Record<keyof typeof es, string> = {
   "members.col.role": "Role",
   "members.col.access": "Access",
   "members.col.actions": "Actions",
+  "members.hint.lastAccess":
+    "The last time this person used the app: opening it, moving between screens or watching cameras. Staying signed in counts, so it updates even if they never type their password again. Also counts use in other spaces they belong to.",
+  "members.activity.hint.sessions":
+    "How many times this person came into the app in the selected period. Activity close together counts as one visit; a break of more than 30 minutes starts a new one.",
+  "members.activity.hint.trend":
+    "Visits per day across the selected period, to see on which days they use the app.",
+  "members.activity.hint.streaming":
+    "Time spent watching live cameras in this space during the selected period.",
   "members.access.all": "Everything",
   "members.access.sections": "{count}/{total} sections",
   "members.access.cameras": "{count} cameras",
