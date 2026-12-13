@@ -312,6 +312,14 @@ export const es = {
   "members.col.role": "Rol",
   "members.col.access": "Acceso",
   "members.col.actions": "Acciones",
+  "members.hint.lastAccess":
+    "La última vez que esta persona usó la app: al abrirla, recorrer pantallas o mirar cámaras. Mantener la sesión abierta cuenta, así que se actualiza aunque no vuelva a ingresar su contraseña. También cuenta el uso en otros espacios a los que pertenece.",
+  "members.activity.hint.sessions":
+    "Cuántas veces entró esta persona a la app en el período elegido. La actividad seguida cuenta como una sola visita; una pausa de más de 30 minutos inicia una nueva.",
+  "members.activity.hint.trend":
+    "Visitas por día en el período elegido, para ver qué días usa la app.",
+  "members.activity.hint.streaming":
+    "Tiempo mirando cámaras en vivo en este espacio durante el período elegido.",
   "members.access.all": "Todo",
   "members.access.sections": "{count}/{total} secciones",
   "members.access.cameras": "{count} cámaras",
