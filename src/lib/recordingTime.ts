@@ -53,3 +53,12 @@ export function secondsOfDay(d: Date): number {
 export function startOfDay(d: Date): Date {
   return new Date(d.getFullYear(), d.getMonth(), d.getDate())
 }
+
+/** `HH:MM` or `HH:MM:SS` on the local day of `dayStart`; null if malformed. Calendar math, so DST-safe. */
+export function timeOnDay(dayStart: Date, hhmmss: string): Date | null {
+  const m = /^(\d{2}):(\d{2})(?::(\d{2}))?$/.exec(hhmmss)
+  if (!m) return null
+  const [h, mi, s] = [Number(m[1]), Number(m[2]), Number(m[3] ?? 0)]
+  if (h > 23 || mi > 59 || s > 59) return null
+  return new Date(dayStart.getFullYear(), dayStart.getMonth(), dayStart.getDate(), h, mi, s)
+}

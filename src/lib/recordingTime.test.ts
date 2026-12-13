@@ -4,6 +4,7 @@ import {
   formatClock,
   fractionToTime,
   snapToRecorded,
+  timeOnDay,
   timeToFraction,
   zoomWindow,
   type Segment,
@@ -58,5 +59,16 @@ describe("formatClock", () => {
   it("pads 24h", () => {
     expect(formatClock(at(7, 5, 9))).toBe("07:05:09")
     expect(formatClock(at(23, 59, 59))).toBe("23:59:59")
+  })
+})
+
+describe("timeOnDay", () => {
+  it("parses HH:MM and HH:MM:SS on the given day", () => {
+    expect(timeOnDay(day, "07:05")).toEqual(at(7, 5))
+    expect(timeOnDay(day, "07:05:09")).toEqual(at(7, 5, 9))
+  })
+  it("is null for invalid input", () => {
+    for (const v of ["", "7:05", "24:00", "07:60", "07:05:60", "abc"])
+      expect(timeOnDay(day, v)).toBeNull()
   })
 })
