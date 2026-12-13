@@ -35,7 +35,17 @@ const CAMERAS = [
 vi.mock("hls.js", () => {
   class Hls {
     static isSupported = () => true
+    static DefaultConfig = {
+      loader: class {
+        load() {}
+        abort() {}
+        destroy() {}
+      },
+    }
     static Events = {
+      LEVEL_LOADED: "hlsLevelLoaded",
+      LEVEL_UPDATED: "hlsLevelUpdated",
+      DESTROYING: "hlsDestroying",
       ERROR: "hlsError",
       FRAG_LOADED: "hlsFragLoaded",
       FRAG_BUFFERED: "hlsFragBuffered",
@@ -68,12 +78,17 @@ const DAY = {
 }
 
 let playbackResponse: () => Response
+/** Scale of the last playback POST: the default mock grants what was asked. */
+let requestedScale = 1
 
 /** Routed by URL: the list and the day query fire in the same commit. */
 function routeFetch() {
   const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
     if (url.includes("/recordings?day=")) return json(200, DAY)
-    if (url.endsWith("/playback") && init?.method === "POST") return playbackResponse()
+    if (url.endsWith("/playback") && init?.method === "POST") {
+      requestedScale = JSON.parse(init.body as string).scale
+      return playbackResponse()
+    }
     if (url.includes("/playback/")) return new Response(null, { status: 204 })
     return json(200, CAMERAS)
   })
@@ -108,7 +123,7 @@ describe("RecordingsPage", () => {
         protocol: "hls",
         url: "http://media/x.m3u8",
         startedAt: at(14, 45),
-        scale: 1,
+        scale: requestedScale,
       })
   })
 
@@ -151,6 +166,26 @@ describe("RecordingsPage", () => {
     expect(url).toContain("/cameras/cam-01/playback")
     expect(JSON.parse(init!.body as string)).toMatchObject({ scale: 4 })
     expect(screen.getByRole("button", { name: "4x" })).toHaveAttribute("aria-pressed", "true")
+  })
+
+  it("plays at the speed the server granted and says so", async () => {
+    const user = userEvent.setup()
+    playbackResponse = () =>
+      json(201, {
+        sessionId: "s1",
+        protocol: "hls",
+        url: "http://media/x.m3u8",
+        startedAt: at(14, 45),
+        scale: 4,
+      })
+    renderWithProviders(<RecordingsPage />, { route: "/recordings" })
+
+    await user.click(await screen.findByRole("button", { name: "16x" }))
+
+    await waitFor(() => expect(hlsInstances()).toHaveLength(1))
+    expect(hlsInstances()[0].config).toMatchObject({ maxBufferLength: 120 })
+    expect(screen.getByRole("button", { name: "4x" })).toHaveAttribute("aria-pressed", "true")
+    expect(screen.getByText(/reproduciendo a 4x en lugar de 16x/)).toBeInTheDocument()
   })
 
   it("never lets hls.js jump to the live edge", async () => {

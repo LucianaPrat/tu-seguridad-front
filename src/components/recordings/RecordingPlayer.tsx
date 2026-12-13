@@ -15,6 +15,7 @@ import { ApiError } from "@/lib/http"
 import { createPlaybackSession, deletePlaybackSession } from "@/hooks/useRecordings"
 import { useT } from "@/hooks/useT"
 import { dateLocale } from "@/lib/i18n"
+import { createFragmentPrefetch } from "@/lib/hlsPrefetch"
 import { maxFeasibleSpeed } from "@/lib/playbackAdapt"
 import { formatClock, isRecorded, snapToRecorded, type Segment } from "@/lib/recordingTime"
 import { useSessionStore } from "@/stores/sessionStore"
@@ -47,6 +48,7 @@ type Failure = "none" | "conflict" | "stream" | null
 type Notice =
   | { kind: "downgraded"; from: number; to: number }
   | { kind: "capacity"; from: number; to: number }
+  | { kind: "granted"; from: number; to: number }
   | { kind: "slow" }
   | null
 
@@ -135,7 +137,7 @@ export default function RecordingPlayer({ cameraId, segments, seek, onPositionCh
     base.current = null
   }
 
-  async function start(at: Date, scale: number) {
+  async function start(at: Date, requested: number) {
     clearTimeout(debounce.current)
     clearTimeout(firstFrag.current)
     const mine = ++token.current
@@ -148,7 +150,7 @@ export default function RecordingPlayer({ cameraId, segments, seek, onPositionCh
     setLoading(true)
     let created
     try {
-      created = await createPlaybackSession(cameraId, at, scale)
+      created = await createPlaybackSession(cameraId, at, requested)
     } catch (error) {
       if (mine !== token.current) return
       session.current = null
@@ -168,6 +170,12 @@ export default function RecordingPlayer({ cameraId, segments, seek, onPositionCh
       deletePlaybackSession(created.sessionId).catch(() => {})
       return
     }
+    // The recorder's budget is shared between viewers: the server may grant less.
+    const scale = Math.min(requested, created.scale)
+    if (scale < requested) {
+      setNotice({ kind: "granted", from: requested, to: scale })
+      setSpeed(scale)
+    }
     session.current = { id: created.sessionId, startedAt: created.startedAt, scale }
     const video = videoRef.current
     if (!video || !Hls.isSupported()) {
@@ -179,7 +187,11 @@ export default function RecordingPlayer({ cameraId, segments, seek, onPositionCh
     // time, not a live feed: never chase the live edge (it would skip footage),
     // start at the oldest segment, and prefetch in media seconds so it is
     // roughly the same wall-clock depth at every speed.
+    // Fragments are fetched in parallel: one-by-one loading caps throughput at
+    // fragment size / RTT, which starves high speeds on a long link.
+    const prefetch = createFragmentPrefetch({ scale, maxBufferLength: 30 * scale })
     const hls = new Hls({
+      fLoader: prefetch.fLoader,
       liveSyncDuration: 1,
       liveMaxLatencyDuration: 1e9,
       maxLiveSyncPlaybackRate: 1,
@@ -193,6 +205,7 @@ export default function RecordingPlayer({ cameraId, segments, seek, onPositionCh
         if (accessToken) xhr.setRequestHeader("Authorization", `Bearer ${accessToken}`)
       },
     })
+    prefetch.attach(hls)
     hls.on(Hls.Events.ERROR, (_event, data) => {
       if (!data.fatal || hlsRef.current !== hls) return
       destroyHls()
@@ -437,7 +450,9 @@ export default function RecordingPlayer({ cameraId, segments, seek, onPositionCh
               : t(
                   notice.kind === "capacity"
                     ? "recordings.speedNoCapacity"
-                    : "recordings.speedDowngraded",
+                    : notice.kind === "granted"
+                      ? "recordings.speedGranted"
+                      : "recordings.speedDowngraded",
                   { from: notice.from, to: notice.to },
                 )}
           </p>
