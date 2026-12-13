@@ -74,7 +74,12 @@ describe("hlsPrefetch", () => {
       load: (c: unknown, cfg: unknown, cb: unknown) => void
     }
     const onSuccess = vi.fn()
-    new Loader().load({ url: frag(0).url, frag: frag(0) }, {}, { onSuccess })
+    // As hls.js 1.7 sends it: whole fragment = range 0..0, URL may differ from the playlist's.
+    new Loader().load(
+      { url: `${frag(0).url}?x=1`, frag: frag(0), rangeStart: 0, rangeEnd: 0 },
+      {},
+      { onSuccess },
+    )
     await vi.waitFor(() => expect(onSuccess).toHaveBeenCalled())
     const [response, stats] = onSuccess.mock.calls[0]
     expect(response.data.byteLength).toBe(100)

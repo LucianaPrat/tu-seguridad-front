@@ -524,7 +524,7 @@ export const es = {
   "recordings.speedNoCapacity":
     "El grabador no tiene capacidad para {from}x ahora: bajamos a {to}x",
   "recordings.speedGranted":
-    "El grabador está ocupado o la conexión de origen no alcanza: reproduciendo a {to}x en lugar de {from}x",
+    "Hay otras reproducciones en curso en este grabador: reproduciendo a {to}x en lugar de {from}x",
   "recordings.goToTime": "Ir a la hora",
   "recordings.go": "Ir",
   "recordings.slowConnection": "Conexión lenta: la reproducción puede cortarse",

@@ -16,7 +16,7 @@ import { createPlaybackSession, deletePlaybackSession } from "@/hooks/useRecordi
 import { useT } from "@/hooks/useT"
 import { dateLocale } from "@/lib/i18n"
 import { createFragmentPrefetch } from "@/lib/hlsPrefetch"
-import { maxFeasibleSpeed } from "@/lib/playbackAdapt"
+import { sustainableSpeed } from "@/lib/playbackAdapt"
 import { formatClock, isRecorded, snapToRecorded, type Segment } from "@/lib/recordingTime"
 import { useSessionStore } from "@/stores/sessionStore"
 import { cn } from "@/lib/utils"
@@ -28,9 +28,8 @@ const SEEK_DEBOUNCE_MS = 300
 /** Media seconds buffered ahead = this many wall seconds of playback, before (re)starting. */
 const START_AHEAD_WALL_S = 2
 /** Adaptation waits for this many fragments and this long into a session. */
-const ADAPT_MIN_FRAGS = 3
-const ADAPT_MIN_MS = 4000
-const BITRATE_WINDOW = 5
+/** How long playback runs before its sustained speed is judged. */
+const ADAPT_WINDOW_MS = 12_000
 /** Paused longer than this and the server has closed the path: resume needs a new session. */
 const RESUME_MAX_MS = 15_000
 /** Faster than 1x with no buffered fragment after this long: the recorder refused the speed. */
@@ -107,7 +106,7 @@ export default function RecordingPlayer({ cameraId, segments, seek, onPositionCh
   const pausedAt = useRef(0)
   /** False while the user has paused (or nothing should play): internal rebuffer pauses don't touch it. */
   const wantPlay = useRef(false)
-  const adapt = useRef({ rates: [] as number[], frags: 0, startedAt: 0, done: false })
+  const adapt = useRef({ firstAt: 0, firstCt: 0, done: false })
   const lastSeek = useRef(seek)
   const selected = useRef(seek.at)
   const positionRef = useRef(seek.at)
@@ -145,7 +144,7 @@ export default function RecordingPlayer({ cameraId, segments, seek, onPositionCh
     videoRef.current?.pause()
     base.current = null
     wantPlay.current = true
-    adapt.current = { rates: [], frags: 0, startedAt: Date.now(), done: false }
+    adapt.current = { firstAt: 0, firstCt: 0, done: false }
     setFailure(null)
     setLoading(true)
     let created
@@ -213,10 +212,6 @@ export default function RecordingPlayer({ cameraId, segments, seek, onPositionCh
       setPlaying(false)
       setFailure("stream")
     })
-    hls.on(Hls.Events.FRAG_LOADED, (_event, data) => {
-      if (hlsRef.current !== hls) return
-      onFragLoaded(hls, data.frag.stats.loaded, data.frag.duration, scale)
-    })
     // Playback starts (and resumes after a stall) only once there is enough
     // buffered: fewer, longer stalls beat many micro-stalls.
     hls.on(Hls.Events.FRAG_BUFFERED, () => {
@@ -224,6 +219,8 @@ export default function RecordingPlayer({ cameraId, segments, seek, onPositionCh
       clearTimeout(firstFrag.current)
       if (!wantPlay.current) return
       const video = videoRef.current
+      // Also judged here: timeupdate does not fire while stalled.
+      if (video) checkSustained(video)
       if (video?.paused && bufferedAhead(video) >= START_AHEAD_WALL_S * scale) {
         stepOverGap(video)
         video.play().catch(() => {})
@@ -245,30 +242,29 @@ export default function RecordingPlayer({ cameraId, segments, seek, onPositionCh
     hls.attachMedia(video)
   }
 
-  /** Once per session, after enough fragments: step down to a speed the connection can carry. */
-  function onFragLoaded(hls: Hls, bytes: number, duration: number, scale: number) {
+  /**
+   * Once per session, ADAPT_WINDOW_MS after the first frame: if playback did not
+   * sustain the chosen speed (stalls included), step down to what it did sustain.
+   */
+  function checkSustained(video: HTMLVideoElement) {
     const a = adapt.current
-    if (a.done || !(duration > 0)) return
-    a.rates = [...a.rates, (bytes * 8) / duration].slice(-BITRATE_WINDOW)
-    a.frags++
-    if (a.frags < ADAPT_MIN_FRAGS || Date.now() - a.startedAt < ADAPT_MIN_MS) return
+    const scale = session.current?.scale
+    if (a.done || a.firstAt === 0 || !scale) return
+    const elapsed = (Date.now() - a.firstAt) / 1000
+    if (elapsed * 1000 < ADAPT_WINDOW_MS) return
     a.done = true
-    const bitrate = a.rates.reduce((sum, n) => sum + n, 0) / a.rates.length
-    const max = maxFeasibleSpeed(SPEEDS, bitrate, hls.bandwidthEstimate)
-    setMaxFeasible(max)
-    if (max === null) {
+    const target = sustainableSpeed(SPEEDS, scale, (video.currentTime - a.firstCt) / elapsed)
+    if (target === undefined) return
+    setMaxFeasible(target)
+    if (target >= scale) {
+      // Already at 1x and still not keeping up: nothing lower to try.
       setNotice({ kind: "slow" })
-      // Not even 1x fits, but 1x is the least data per wall second: anything faster only stalls more.
-      if (scale > 1) {
-        setSpeed(1)
-        start(positionRef.current, 1)
-      }
-    } else if (scale > max) {
-      setNotice({ kind: "downgraded", from: scale, to: max })
-      // The callback outlives the render that created it: read the live position.
-      setSpeed(max)
-      start(positionRef.current, max)
+      return
     }
+    setNotice(target === 1 ? { kind: "slow" } : { kind: "downgraded", from: scale, to: target })
+    // The callback outlives the render that created it: read the live position.
+    setSpeed(target)
+    start(positionRef.current, target)
   }
 
   function move(to: Date) {
@@ -307,6 +303,8 @@ export default function RecordingPlayer({ cameraId, segments, seek, onPositionCh
     else if (wantPlay.current && !video.paused) {
       wantPlay.current = false
       pausedAt.current = Date.now()
+      // A user pause would read as a stall: don't judge this session.
+      adapt.current.done = true
       video.pause()
     } else if (Date.now() - pausedAt.current > RESUME_MAX_MS) start(position, speed)
     else {
@@ -328,6 +326,8 @@ export default function RecordingPlayer({ cameraId, segments, seek, onPositionCh
   function onPlayingEvent() {
     const video = videoRef.current!
     if (base.current === null) base.current = video.currentTime
+    if (adapt.current.firstAt === 0)
+      adapt.current = { firstAt: Date.now(), firstCt: video.currentTime, done: false }
     // Every time: hls.js and browsers can reset it.
     video.playbackRate = session.current?.scale ?? 1
     setLoading(false)
@@ -342,6 +342,7 @@ export default function RecordingPlayer({ cameraId, segments, seek, onPositionCh
     positionRef.current = next
     setPosition(next)
     onPositionChange(next)
+    checkSustained(video)
     // Ran off the end of a segment into a gap: nothing to play.
     if (!isRecorded(next, segments)) {
       wantPlay.current = false

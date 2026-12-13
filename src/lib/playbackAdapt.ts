@@ -1,17 +1,21 @@
-/** Headroom over the raw media bitrate: container overhead, bandwidth jitter. */
-const HEADROOM = 1.15
+/** Below this share of the chosen speed, the pipeline is not keeping up. */
+const KEEPING_UP = 0.8
 
 /**
- * Highest speed whose media rate (bitrate x speed x headroom) fits the measured
- * bandwidth, both in bits/s. null when not even the lowest speed fits or an
- * input is unusable.
+ * Speed to step down to, from what playback actually sustained: media seconds
+ * advanced per wall second over a window, stalls included. Bandwidth estimates
+ * were tried first and misread parallel fragment fetches (each fetch looks
+ * slow, the link is not), so this measures the outcome instead.
+ *
+ * Returns undefined while the current speed is sustained, otherwise the highest
+ * speed at or below the sustained rate, or 1 when even 1x is not sustained.
  */
-export function maxFeasibleSpeed(
+export function sustainableSpeed(
   speeds: number[],
-  bitrate: number,
-  bandwidth: number,
-): number | null {
-  if (!(bitrate > 0) || !(bandwidth > 0)) return null
-  const fits = speeds.filter((s) => s * bitrate * HEADROOM <= bandwidth)
-  return fits.length ? Math.max(...fits) : null
+  current: number,
+  sustainedRate: number,
+): number | undefined {
+  if (!(sustainedRate >= 0) || sustainedRate >= current * KEEPING_UP) return undefined
+  const fits = speeds.filter((s) => s < current && s <= sustainedRate)
+  return fits.length ? Math.max(...fits) : 1
 }

@@ -524,7 +524,7 @@ export const en: Record<keyof typeof es, string> = {
   "recordings.speedNoCapacity":
     "The recorder has no capacity for {from}x right now: switched to {to}x",
   "recordings.speedGranted":
-    "The recorder is busy or the source connection is too slow: playing at {to}x instead of {from}x",
+    "Other playbacks are running on this recorder: playing at {to}x instead of {from}x",
   "recordings.goToTime": "Go to time",
   "recordings.go": "Go",
   "recordings.slowConnection": "Slow connection: playback may stutter",

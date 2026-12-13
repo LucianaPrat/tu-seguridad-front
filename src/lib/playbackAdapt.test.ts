@@ -1,23 +1,25 @@
 import { describe, expect, it } from "vitest"
-import { maxFeasibleSpeed } from "./playbackAdapt"
+import { sustainableSpeed } from "./playbackAdapt"
 
 const SPEEDS = [1, 2, 3, 4, 8, 16]
 
-describe("maxFeasibleSpeed", () => {
-  it("picks the highest speed that fits with headroom", () => {
-    expect(maxFeasibleSpeed(SPEEDS, 1.3e6, 20e6)).toBe(8)
-    expect(maxFeasibleSpeed(SPEEDS, 1.3e6, 9e6)).toBe(4)
-    expect(maxFeasibleSpeed(SPEEDS, 1.3e6, 1.6e6)).toBe(1)
+describe("sustainableSpeed", () => {
+  it("keeps the speed while it is sustained", () => {
+    expect(sustainableSpeed(SPEEDS, 8, 7.4)).toBeUndefined()
+    expect(sustainableSpeed(SPEEDS, 16, 12.8)).toBeUndefined()
   })
 
-  it("is exclusive of the headroom boundary", () => {
-    expect(maxFeasibleSpeed(SPEEDS, 1e6, 2.3e6)).toBe(2)
-    expect(maxFeasibleSpeed(SPEEDS, 1e6, 2.29e6)).toBe(1)
+  it("steps down to the highest speed the measured rate covers", () => {
+    expect(sustainableSpeed(SPEEDS, 16, 5.6)).toBe(4)
+    expect(sustainableSpeed(SPEEDS, 8, 3.1)).toBe(3)
   })
 
-  it("is null when 1x does not fit or inputs are unusable", () => {
-    expect(maxFeasibleSpeed(SPEEDS, 1.3e6, 1e6)).toBeNull()
-    expect(maxFeasibleSpeed(SPEEDS, 0, 10e6)).toBeNull()
-    expect(maxFeasibleSpeed(SPEEDS, 1e6, Number.NaN)).toBeNull()
+  it("falls back to 1x when even 1x is not sustained", () => {
+    expect(sustainableSpeed(SPEEDS, 4, 0.3)).toBe(1)
+    expect(sustainableSpeed(SPEEDS, 1, 0.3)).toBe(1)
+  })
+
+  it("ignores unusable input", () => {
+    expect(sustainableSpeed(SPEEDS, 8, Number.NaN)).toBeUndefined()
   })
 })

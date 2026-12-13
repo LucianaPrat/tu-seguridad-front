@@ -47,7 +47,9 @@ export function createFragmentPrefetch({
   maxBufferLength: number
 }): FragmentPrefetch {
   const K = Math.min(16, Math.max(2, scale * 2))
-  const entries = new Map<string, Entry>()
+  // Keyed by sequence number: hls.js may rewrite a fragment URL between the
+  // playlist and the load (MediaMTX adds query parameters), so URLs don't match.
+  const entries = new Map<number, Entry>()
   let details: LevelDetails | null = null
   let lastSn = -1
   /** Media time where the last requested fragment ends: the prefetch horizon starts here. */
@@ -83,12 +85,11 @@ export function createFragmentPrefetch({
       if (frag.start >= horizon) return
       // Byte-range fragments go through the default loader.
       if (frag.byteRange.length) continue
-      const url = frag.url
-      if (entries.has(url)) continue
+      if (entries.has(frag.sn)) continue
       const controller = new AbortController()
-      const promise = fetchFragment(url, controller)
+      const promise = fetchFragment(frag.url, controller)
       const entry: Entry = { sn: frag.sn, controller, promise, settled: false }
-      entries.set(url, entry)
+      entries.set(frag.sn, entry)
       inflight++
       const done = () => {
         entry.settled = true
@@ -128,19 +129,23 @@ export function createFragmentPrefetch({
         lastSn = frag.sn
         lastEnd = frag.start + frag.duration
         // Anything behind the request (a seek) is stale.
-        for (const [url, e] of entries) {
-          if (e.sn < frag.sn) {
+        for (const [sn, e] of entries) {
+          if (sn < frag.sn) {
             e.controller.abort()
-            entries.delete(url)
+            entries.delete(sn)
           }
         }
       }
-      const entry = context.rangeStart === undefined ? entries.get(context.url) : undefined
+      const sn = frag && typeof frag.sn === "number" ? frag.sn : undefined
+      // hls.js sends rangeStart/rangeEnd 0 for whole fragments: only a real
+      // byte range (never prefetched) bypasses the cache.
+      const ranged = !!context.rangeEnd
+      const entry = sn !== undefined && !ranged ? entries.get(sn) : undefined
       if (!entry) {
         pump()
         return super.load(context, config, callbacks)
       }
-      entries.delete(context.url)
+      entries.delete(sn!)
       pump()
       entry.promise.then(
         ({ data, start, first, end }) => {
