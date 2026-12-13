@@ -60,7 +60,7 @@ const SERVICE_ITEMS: NavItem[] = [
     tour: "nav-events",
     menu: "events",
   },
-  { label: "nav.recordings", icon: <PlayCircle size={18} />, disabled: true },
+  { label: "nav.recordings", icon: <PlayCircle size={18} />, to: "/recordings", menu: "home" },
   {
     label: "nav.dvr",
     icon: <HardDrive size={18} />,
